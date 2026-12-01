@@ -64,13 +64,12 @@ def explain_node(
     return explanation
 
 
-def visualize_explanation(
-    explanation, data: Data, node_idx: int, output_path: str, top_k_edges: int = 15
-) -> None:
+def draw_explanation(explanation, data: Data, node_idx: int, top_k_edges: int = 15):
     """
-    Draws the 2-hop neighborhood of `node_idx`, coloring the target node red,
-    other nodes by predicted class, and scaling edge width by the
-    GNNExplainer-derived edge importance mask.
+    Draw the 2-hop neighbourhood of `node_idx` and return the matplotlib
+    figure: the target node in red, neighbours coloured by their true label,
+    and edge width scaled by the GNNExplainer edge-importance mask. Only the
+    `top_k_edges` most important edges are kept so the plot stays readable.
     """
     subset, sub_edge_index, mapping, edge_mask_hop = k_hop_subgraph(
         node_idx, num_hops=2, edge_index=data.edge_index, relabel_nodes=True
@@ -78,47 +77,70 @@ def visualize_explanation(
 
     edge_importance = explanation.edge_mask[edge_mask_hop].detach().cpu().numpy()
     labels_sub = data.y[subset].cpu().numpy()
-
-    G = nx.Graph()
-    for i in range(subset.size(0)):
-        G.add_node(i, label=int(labels_sub[i]))
+    target_local_idx = int(mapping[0])
 
     edges = sub_edge_index.t().tolist()
-    # Keep only the top-k most important edges for a readable plot
     if len(edges) > top_k_edges:
         top_idx = edge_importance.argsort()[-top_k_edges:]
         edges = [edges[i] for i in top_idx]
         edge_importance = edge_importance[top_idx]
 
+    G = nx.Graph()
+    G.add_node(target_local_idx)
     for (u, v), w in zip(edges, edge_importance):
-        G.add_edge(u, v, weight=float(w))
-
-    target_local_idx = int(mapping[0])
-
-    node_colors = []
-    for i in range(subset.size(0)):
-        if i == target_local_idx:
-            node_colors.append("#d62728")  # target = red
-        elif labels_sub[i] == 1:
-            node_colors.append("#ff9896")  # illicit neighbor = light red
-        elif labels_sub[i] == 0:
-            node_colors.append("#98df8a")  # licit neighbor = light green
+        # undirected graph: keep the strongest importance seen for each pair
+        if G.has_edge(u, v):
+            G[u][v]["weight"] = max(G[u][v]["weight"], float(w))
         else:
-            node_colors.append("#c7c7c7")  # unknown = grey
+            G.add_edge(u, v, weight=float(w))
 
-    weights = [G[u][v]["weight"] * 4 + 0.5 for u, v in G.edges()]
+    def color(i):
+        if i == target_local_idx:
+            return "#d62728"  # flagged transaction = red
+        return {1: "#ff9896", 0: "#98df8a"}.get(int(labels_sub[i]), "#c7c7c7")
 
-    plt.figure(figsize=(8, 6))
+    nodes = list(G.nodes())
+    max_w = max([d["weight"] for _, _, d in G.edges(data=True)] + [1e-9])
+    widths = [0.5 + 5.0 * d["weight"] / max_w for _, _, d in G.edges(data=True)]
+
+    fig, ax = plt.subplots(figsize=(8, 6))
     pos = nx.spring_layout(G, seed=42)
-    nx.draw_networkx_nodes(G, pos, node_color=node_colors, node_size=300)
-    nx.draw_networkx_edges(G, pos, width=weights, alpha=0.6)
-    nx.draw_networkx_labels(G, pos, font_size=7)
-    plt.title(f"GNNExplainer subgraph - Transaction node {node_idx}\n"
-              f"(red = flagged transaction, edge width = importance)")
-    plt.axis("off")
-    plt.tight_layout()
-    plt.savefig(output_path, dpi=150)
-    plt.close()
+    nx.draw_networkx_nodes(G, pos, nodelist=nodes, node_color=[color(i) for i in nodes],
+                           node_size=[500 if i == target_local_idx else 300 for i in nodes],
+                           edgecolors="black", linewidths=0.5, ax=ax)
+    nx.draw_networkx_edges(G, pos, width=widths, alpha=0.6, ax=ax)
+    nx.draw_networkx_labels(G, pos, labels={i: str(int(subset[i])) for i in nodes},
+                            font_size=6, ax=ax)
+
+    legend = [
+        plt.Line2D([0], [0], marker="o", color="w", markerfacecolor=c, markeredgecolor="black",
+                   markersize=9, label=lbl)
+        for c, lbl in [("#d62728", "flagged transaction"), ("#ff9896", "known illicit"),
+                       ("#98df8a", "known licit"), ("#c7c7c7", "unlabelled")]
+    ]
+    ax.legend(handles=legend, loc="lower left", fontsize=8, frameon=True)
+    ax.set_title(f"Why was transaction {node_idx} flagged?\n"
+                 f"(edge width = GNNExplainer importance, top {top_k_edges} edges)")
+    ax.axis("off")
+    fig.tight_layout()
+    return fig
+
+
+def top_features(explanation, node_idx: int, k: int = 10) -> List[tuple]:
+    """Return the k input features with the highest GNNExplainer importance
+    for the target node, as (feature_index, importance) pairs."""
+    mask = explanation.node_mask[node_idx].detach().cpu()
+    values, idx = mask.topk(min(k, mask.numel()))
+    return [(int(i), float(v)) for i, v in zip(idx, values)]
+
+
+def visualize_explanation(
+    explanation, data: Data, node_idx: int, output_path: str, top_k_edges: int = 15
+) -> None:
+    """Draw the explanation subgraph and save it to `output_path`."""
+    fig = draw_explanation(explanation, data, node_idx, top_k_edges)
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
     logger.info(f"Saved explanation visualization to {output_path}")
 
 
