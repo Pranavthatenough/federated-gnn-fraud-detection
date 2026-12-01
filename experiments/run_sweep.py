@@ -150,6 +150,18 @@ def run_grid(args, data_dir: str) -> List[Dict]:
 # Reporting
 # ---------------------------------------------------------------------------
 
+def load_rows(csv_path: str) -> List[Dict]:
+    """Read a saved sweep_results.csv back into typed rows."""
+    with open(csv_path) as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        r["seed"] = int(r["seed"])
+        for m in METRICS:
+            r[m] = float(r[m])
+        r["epsilon"] = float(r["epsilon"]) if r["epsilon"] != "" else ""
+    return rows
+
+
 def summarise(rows: List[Dict]) -> Dict:
     """Group rows by (experiment, setting, training) -> {metric: (mean, std)}."""
     groups = defaultdict(list)
@@ -212,9 +224,21 @@ def write_markdown(summary: Dict, path: str, n_seeds: int, data_stats: Dict) -> 
                 if e != exp:
                     continue
                 st = summary[(e, s, "federated")]
-                eps = "∞ (no DP)" if st["epsilon"] is None else f"{st['epsilon']:,}"
+                eps = st["epsilon"]
+                eps = "∞" if eps is None else (f"{eps:,.0f}" if eps >= 100 else f"{eps:.2f}")
                 lines.append(f"| {s} | {eps} | {fmt(st['pr_auc'])} | {fmt(st['f1'])} | "
                              f"{fmt(st['roc_auc'])} |")
+        elif exp == "robustness":
+            names = {"none": "no attack", "sign_flip": "sign flip", "gaussian": "gaussian noise",
+                     "label_flip": "label flip"}
+            lines += ["| Attack | Aggregator | PR-AUC | F1 | ROC-AUC |", "|---|---|---|---|---|"]
+            for e, s in order:
+                if e != exp:
+                    continue
+                st = summary[(e, s, "federated")]
+                attack, agg = [part.strip() for part in s.split("|")]
+                lines.append(f"| {names.get(attack, attack)} | {agg} | {fmt(st['pr_auc'])} | "
+                             f"{fmt(st['f1'])} | {fmt(st['roc_auc'])} |")
         else:
             lines += ["| Setting | PR-AUC | F1 | ROC-AUC |", "|---|---|---|---|"]
             for e, s in order:
@@ -274,14 +298,13 @@ def plot_robustness(summary, path):
         st = [summary[("robustness", f"{a} | {agg}", "federated")]["roc_auc"] for a in attacks]
         ax.bar(x + (i - 1) * w, [s[0] for s in st], w, yerr=[s[1] for s in st], capsize=3,
                label=agg, color=color, edgecolor="black", linewidth=0.5)
-    ax.axhline(0.5, color="grey", linestyle="--", linewidth=1)
-    ax.text(len(attacks) - 0.5, 0.51, "random guessing", color="grey", ha="right", fontsize=8)
+    ax.axhline(0.5, color="grey", linestyle="--", linewidth=1, label="random guessing")
     ax.set_xticks(x)
     ax.set_xticklabels(["no attack", "sign flip", "gaussian noise", "label flip"])
     ax.set_ylabel("Test ROC-AUC")
-    ax.set_ylim(0.3, 1.0)
+    ax.set_ylim(0.3, 1.08)
     ax.set_title("One malicious bank breaks FedAvg; robust aggregation holds up")
-    ax.legend(title="Aggregator")
+    ax.legend(loc="upper center", ncol=4, fontsize=9)
     ax.grid(axis="y", alpha=0.3)
     ax.set_axisbelow(True)
     fig.tight_layout()
@@ -317,14 +340,38 @@ def plot_privacy(summary, path):
 
 
 def save_example_explanation(data_dir: str, out_dir: str):
-    """Train one GAT model and save a GNNExplainer plot for the README."""
+    """
+    Train one federated GAT model and save a GNNExplainer plot for the README.
+    For illustration it picks a *correctly* flagged illicit test transaction,
+    preferring one whose neighbourhood contains known illicit counterparties.
+    """
+    import matplotlib.pyplot as plt
+    import torch
+
+    from src.explainability import draw_explanation, explain_node
+
     cfg = get_config(data_dir=data_dir, output_dir=os.path.join(out_dir, "_tmp"))
     cfg.model.architecture = "gat"
-    cfg.explain.num_samples_to_explain = 1
-    out = run_experiment(cfg, mode="federated", explain=True)
-    node = out["explained_nodes"][0]
-    shutil.copy(os.path.join(cfg.paths.output_dir, f"explanation_tx_{node}.png"),
-                os.path.join(out_dir, "example_explanation.png"))
+    out = run_experiment(cfg, mode="federated", explain=False)
+    model, data = out["models"]["federated"], out["data"]
+
+    model.eval()
+    with torch.no_grad():
+        probs = torch.sigmoid(model(data.x, data.edge_index))
+    test_idx = torch.where(data.test_mask & (data.y == 1))[0]
+    top = test_idx[probs[test_idx].argsort(descending=True)][:30]
+
+    src, dst = data.edge_index
+    def illicit_neighbours(n):
+        return int((data.y[dst[src == n]] == 1).sum())
+
+    node = int(max(top.tolist(), key=lambda n: (illicit_neighbours(n), float(probs[n]))))
+    explanation = explain_node(model, data, node, cfg)
+    fig = draw_explanation(explanation, data, node)
+    fig.savefig(os.path.join(out_dir, "example_explanation.png"), dpi=150)
+    plt.close(fig)
+    print(f"Example explanation: transaction {node} (p_illicit={float(probs[node]):.2f}, "
+          f"{illicit_neighbours(node)} known illicit neighbours)")
 
 
 def main():
@@ -333,6 +380,8 @@ def main():
     parser.add_argument("--num-nodes", type=int, default=12000)
     parser.add_argument("--only", choices=EXPERIMENTS, default=None)
     parser.add_argument("--quick", action="store_true", help="Tiny smoke version for CI")
+    parser.add_argument("--report-only", action="store_true",
+                        help="Rebuild RESULTS.md and charts from an existing sweep_results.csv")
     parser.add_argument("--out", default=os.path.join(ROOT, "results"))
     args = parser.parse_args()
     if args.quick:
@@ -346,20 +395,23 @@ def main():
     quiet_logs()
 
     start = time.time()
-    rows = run_grid(args, data_dir)
-
     csv_path = os.path.join(args.out, "sweep_results.csv")
-    with open(csv_path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    if args.report_only:
+        rows = load_rows(csv_path)
+        args.seeds = len({r["seed"] for r in rows})
+    else:
+        rows = run_grid(args, data_dir)
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
 
     summary = summarise(rows)
     write_markdown(summary, os.path.join(args.out, "RESULTS.md"), args.seeds, data_stats)
     plot_architectures(summary, os.path.join(args.out, "architectures.png"))
     plot_robustness(summary, os.path.join(args.out, "robustness.png"))
     plot_privacy(summary, os.path.join(args.out, "privacy_tradeoff.png"))
-    if not args.only:
+    if not args.only and not args.report_only:
         save_example_explanation(data_dir, args.out)
 
     shutil.rmtree(os.path.join(args.out, "_tmp"), ignore_errors=True)
