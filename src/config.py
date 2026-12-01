@@ -81,6 +81,7 @@ class PrivacyConfig:
     enable_dp: bool = False
     dp_clip_norm: float = 1.0        # per-client update clipping threshold
     dp_noise_multiplier: float = 0.3 # Gaussian noise scale added to aggregated update
+    dp_delta: float = 1e-5           # target delta for the reported (epsilon, delta) guarantee
 
 
 @dataclass

@@ -17,6 +17,7 @@ import torch
 import torch.nn as nn
 from torch_geometric.data import Data
 
+from src.accountant import privacy_report
 from src.centralized_trainer import train_centralized
 from src.config import Config
 from src.data_loader import build_graph, partition_clients
@@ -87,6 +88,23 @@ def run_experiment(
         out["histories"]["federated"] = history
         out["models"]["federated"] = model
         logger.info(f"[Federated] TEST metrics: {out['results']['federated']}")
+
+        if cfg.privacy.enable_dp:
+            out["privacy"] = privacy_report(
+                noise_multiplier=cfg.privacy.dp_noise_multiplier,
+                rounds=cfg.train.federated_rounds,
+                client_weights=[max(n, 1) for n in out["client_sizes"]],
+                delta=cfg.privacy.dp_delta,
+                aggregator=cfg.federation.aggregator,
+            )
+            eps = out["privacy"]["epsilon"]
+            if eps is None:
+                logger.info(f"[Privacy] {out['privacy']['note']}")
+            else:
+                logger.info(
+                    f"[Privacy] bank-level ({eps:.2f}, {cfg.privacy.dp_delta:g})-DP "
+                    f"after {cfg.train.federated_rounds} rounds"
+                )
 
     # The MLP baseline ignores edges, so there is no subgraph to explain.
     can_explain = cfg.model.architecture != "mlp"

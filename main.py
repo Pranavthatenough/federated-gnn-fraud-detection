@@ -59,6 +59,8 @@ def parse_args(argv=None):
                         help="Update scale (sign_flip) or noise std (gaussian)")
     parser.add_argument("--enable-dp", action="store_true")
     parser.add_argument("--dp-noise-multiplier", type=float, default=0.3)
+    parser.add_argument("--dp-delta", type=float, default=1e-5,
+                        help="Target delta for the reported (epsilon, delta) guarantee")
     parser.add_argument("--no-threshold-tuning", action="store_true",
                         help="Use a fixed 0.5 decision threshold instead of tuning on validation")
     parser.add_argument("--explain-samples", type=int, default=3)
@@ -87,6 +89,7 @@ def build_config(args):
     cfg.attack.scale = args.attack_scale
     cfg.privacy.enable_dp = args.enable_dp
     cfg.privacy.dp_noise_multiplier = args.dp_noise_multiplier
+    cfg.privacy.dp_delta = args.dp_delta
     cfg.explain.num_samples_to_explain = args.explain_samples
     cfg.data.seed = args.seed
     return cfg
@@ -133,6 +136,7 @@ def save_outputs(cfg, out):
                     "tune_threshold": cfg.train.tune_threshold,
                 },
                 "results": results,
+                "privacy": out.get("privacy"),
                 "explained_nodes": out["explained_nodes"],
             },
             f,
