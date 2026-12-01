@@ -11,7 +11,7 @@ env/
 .venv/
 
 # Generated data & outputs (regenerate with generate_sample_data.py / main.py)
-data/*.csv
+data/**/*.csv
 outputs/*.png
 outputs/*.json
 outputs/*.md
