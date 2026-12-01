@@ -41,12 +41,13 @@ class DataConfig:
 
 @dataclass
 class ModelConfig:
-    architecture: str = "sage"       # "gcn" or "sage"
+    architecture: str = "sage"       # "sage", "gcn", "gat" or "mlp" (graph-free baseline)
     in_channels: int = 165           # Elliptic feature dim (excluding txId/time step col)
     hidden_channels: int = 64
     num_layers: int = 3
     dropout: float = 0.3
     out_channels: int = 1            # binary logit (illicit vs licit)
+    gat_heads: int = 4               # attention heads per GAT layer
 
 
 @dataclass
@@ -57,6 +58,7 @@ class TrainConfig:
     lr: float = 0.01
     weight_decay: float = 5e-4
     pos_class_weight: float = 3.0    # upweight rare illicit class in BCE loss
+    tune_threshold: bool = True      # pick the F1-optimal threshold on validation
     device: str = "cpu"              # "cuda" if available
 
 
@@ -84,6 +86,6 @@ class Config:
     explain: ExplainConfig = field(default_factory=ExplainConfig)
 
 
-def get_config() -> Config:
+def get_config(data_dir: str = "data", output_dir: str = "outputs") -> Config:
     """Single entry point every module should import to stay in sync."""
-    return Config()
+    return Config(paths=PathConfig(data_dir=data_dir, output_dir=output_dir))
