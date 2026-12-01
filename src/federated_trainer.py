@@ -1,13 +1,19 @@
 """
 federated_trainer.py
-Manual implementation of Federated Averaging (FedAvg) for the fraud-detection
-GNN. No external FL framework is used -- this keeps the mechanism fully
+Manual implementation of federated learning for the fraud-detection GNN.
+No external FL framework is used -- this keeps every mechanism fully
 transparent and avoids setup overhead.
+
+Supported:
+- FedAvg (McMahan et al., 2017) and FedProx (Li et al., 2020) local training
+- Robust aggregation rules (median, trimmed mean) -- see aggregation.py
+- Simulated malicious clients -- see attacks.py
+- Optional differential privacy on the shared updates -- see privacy.py
 
 Key privacy property: every `FederatedClient` only ever reads the subset of
 `train_mask` it was assigned in `data_loader.partition_clients`. The server
 never touches raw node features or labels directly -- it only receives
-already-trained model *weights* from each client and averages them.
+already-trained model *weights* from each client and aggregates them.
 """
 
 import copy
@@ -17,6 +23,8 @@ import torch
 import torch.nn as nn
 from torch_geometric.data import Data
 
+from src.aggregation import aggregate, weighted_mean
+from src.attacks import flip_labels, is_malicious, poison_update
 from src.config import Config
 from src.metrics import evaluate
 from src.model import build_model
@@ -36,21 +44,39 @@ class FederatedClient:
     could, in a real deployment, run on a separate machine.
     """
 
-    def __init__(self, client_id: int, data: Data, local_mask: torch.Tensor, cfg: Config):
+    def __init__(
+        self,
+        client_id: int,
+        data: Data,
+        local_mask: torch.Tensor,
+        cfg: Config,
+        malicious: bool = False,
+    ):
         self.client_id = client_id
         self.data = data
         self.local_mask = local_mask
         self.cfg = cfg
+        self.malicious = malicious
         self.num_local_train_nodes = int(local_mask.sum().item())
 
     def local_train(self, global_state: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """
         Load the current global weights, train locally for a few epochs on
         ONLY this client's masked nodes, and return the updated state_dict.
+        A malicious client returns a poisoned state instead.
         """
+        attack = self.cfg.attack.attack_type
         if self.num_local_train_nodes == 0:
             # No training data this round (can happen with skewed non-IID splits)
-            return copy.deepcopy(global_state)
+            honest = copy.deepcopy(global_state)
+        else:
+            honest = self._train(global_state, flip=self.malicious and attack == "label_flip")
+
+        if self.malicious:
+            return poison_update(global_state, honest, attack, self.cfg.attack.scale)
+        return honest
+
+    def _train(self, global_state: Dict[str, torch.Tensor], flip: bool) -> Dict[str, torch.Tensor]:
 
         device = torch.device(self.cfg.train.device)
         model = build_model(self.cfg.model).to(device)
@@ -65,10 +91,24 @@ class FederatedClient:
         pos_weight = torch.tensor([self.cfg.train.pos_class_weight], device=device)
         criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
+        labels = self.data.y[self.local_mask].float()
+        if flip:
+            labels = flip_labels(labels)
+
+        # FedProx: penalise drift from the global weights so heterogeneous
+        # (non-IID) clients don't pull the shared model in conflicting directions.
+        mu = self.cfg.federation.fedprox_mu
+        global_params = [p.detach().clone() for p in model.parameters()] if mu > 0 else None
+
         for _ in range(self.cfg.train.local_epochs_per_round):
             optimizer.zero_grad()
             logits = model(self.data.x, self.data.edge_index)
-            loss = criterion(logits[self.local_mask], self.data.y[self.local_mask].float())
+            loss = criterion(logits[self.local_mask], labels)
+            if global_params is not None:
+                prox = sum(
+                    ((p - g) ** 2).sum() for p, g in zip(model.parameters(), global_params)
+                )
+                loss = loss + (mu / 2) * prox
             loss.backward()
             optimizer.step()
 
@@ -76,7 +116,7 @@ class FederatedClient:
 
 
 class FederatedServer:
-    """Coordinates broadcast -> local train -> collect -> FedAvg aggregate."""
+    """Coordinates broadcast -> local train -> collect -> aggregate."""
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -92,14 +132,7 @@ class FederatedServer:
         client_weights: List[float],
     ) -> Dict[str, torch.Tensor]:
         """Weighted average of client state_dicts (weighted by #local samples)."""
-        total_weight = sum(client_weights)
-        avg_state = copy.deepcopy(client_states[0])
-        for key in avg_state:
-            avg_state[key] = sum(
-                client_states[i][key] * (client_weights[i] / total_weight)
-                for i in range(len(client_states))
-            )
-        return avg_state
+        return weighted_mean(client_states, client_weights)
 
     def aggregate(
         self,
@@ -113,7 +146,8 @@ class FederatedServer:
                 old_state, client_states, self.cfg.privacy.dp_clip_norm
             )
 
-        new_state = self.fed_avg(client_states, client_weights)
+        fc = self.cfg.federation
+        new_state = aggregate(client_states, client_weights, fc.aggregator, fc.trim_ratio)
 
         if self.cfg.privacy.enable_dp:
             new_state = privatize_aggregated_update(
@@ -141,10 +175,18 @@ def train_federated(
     data = data.to(device)
 
     server = FederatedServer(cfg)
+    num_malicious = cfg.attack.num_malicious
+    if num_malicious >= len(client_masks):
+        raise ValueError("num_malicious must be smaller than the number of clients")
     clients = [
-        FederatedClient(i, data, mask.to(device), cfg)
+        FederatedClient(i, data, mask.to(device), cfg, malicious=is_malicious(i, num_malicious))
         for i, mask in enumerate(client_masks)
     ]
+    if num_malicious:
+        logger.info(
+            f"[Federated] {num_malicious} malicious client(s) running a "
+            f"'{cfg.attack.attack_type}' attack (scale={cfg.attack.scale})"
+        )
 
     history = []
     best_score, best_state = -1.0, None

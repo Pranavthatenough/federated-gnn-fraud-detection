@@ -63,6 +63,20 @@ class TrainConfig:
 
 
 @dataclass
+class FederationConfig:
+    aggregator: str = "fedavg"       # "fedavg", "median" or "trimmed_mean"
+    trim_ratio: float = 0.25         # fraction trimmed from EACH end (trimmed_mean)
+    fedprox_mu: float = 0.0          # FedProx proximal strength; 0 = plain FedAvg local training
+
+
+@dataclass
+class AttackConfig:
+    num_malicious: int = 0           # first N clients act maliciously
+    attack_type: str = "sign_flip"   # "label_flip", "sign_flip" or "gaussian"
+    scale: float = 5.0               # update scale (sign_flip) or noise std (gaussian)
+
+
+@dataclass
 class PrivacyConfig:
     enable_dp: bool = False
     dp_clip_norm: float = 1.0        # per-client update clipping threshold
@@ -82,6 +96,8 @@ class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    federation: FederationConfig = field(default_factory=FederationConfig)
+    attack: AttackConfig = field(default_factory=AttackConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     explain: ExplainConfig = field(default_factory=ExplainConfig)
 

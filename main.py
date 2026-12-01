@@ -23,6 +23,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+from src.aggregation import AGGREGATORS  # noqa: E402
+from src.attacks import ATTACKS  # noqa: E402
 from src.config import get_config  # noqa: E402
 from src.data_loader import build_graph, summarize_split  # noqa: E402
 from src.metrics import METRICS_TABLE_HEADER, format_metrics_row  # noqa: E402
@@ -43,6 +45,18 @@ def parse_args(argv=None):
                         help="Local training epochs per client per round")
     parser.add_argument("--centralized-epochs", type=int, default=100)
     parser.add_argument("--non-iid", action="store_true")
+    parser.add_argument("--aggregator", choices=AGGREGATORS, default="fedavg",
+                        help="Server aggregation rule (median / trimmed_mean resist attacks)")
+    parser.add_argument("--trim-ratio", type=float, default=0.25,
+                        help="Fraction trimmed from each end for trimmed_mean")
+    parser.add_argument("--fedprox-mu", type=float, default=0.0,
+                        help="FedProx proximal strength (0 = plain FedAvg local training)")
+    parser.add_argument("--num-malicious", type=int, default=0,
+                        help="Number of simulated malicious banks")
+    parser.add_argument("--attack", choices=ATTACKS, default="sign_flip",
+                        help="Attack run by malicious banks")
+    parser.add_argument("--attack-scale", type=float, default=5.0,
+                        help="Update scale (sign_flip) or noise std (gaussian)")
     parser.add_argument("--enable-dp", action="store_true")
     parser.add_argument("--dp-noise-multiplier", type=float, default=0.3)
     parser.add_argument("--no-threshold-tuning", action="store_true",
@@ -65,6 +79,12 @@ def build_config(args):
     cfg.train.centralized_epochs = args.centralized_epochs
     cfg.train.tune_threshold = not args.no_threshold_tuning
     cfg.train.device = str(get_device(args.device))
+    cfg.federation.aggregator = args.aggregator
+    cfg.federation.trim_ratio = args.trim_ratio
+    cfg.federation.fedprox_mu = args.fedprox_mu
+    cfg.attack.num_malicious = args.num_malicious
+    cfg.attack.attack_type = args.attack
+    cfg.attack.scale = args.attack_scale
     cfg.privacy.enable_dp = args.enable_dp
     cfg.privacy.dp_noise_multiplier = args.dp_noise_multiplier
     cfg.explain.num_samples_to_explain = args.explain_samples
@@ -105,6 +125,10 @@ def save_outputs(cfg, out):
                     "num_clients": cfg.data.num_clients,
                     "non_iid": cfg.data.non_iid,
                     "federated_rounds": cfg.train.federated_rounds,
+                    "aggregator": cfg.federation.aggregator,
+                    "fedprox_mu": cfg.federation.fedprox_mu,
+                    "num_malicious": cfg.attack.num_malicious,
+                    "attack": cfg.attack.attack_type if cfg.attack.num_malicious else None,
                     "enable_dp": cfg.privacy.enable_dp,
                     "tune_threshold": cfg.train.tune_threshold,
                 },
@@ -137,7 +161,9 @@ def main(argv=None):
     logger.info(
         f"Config: mode={args.mode} | arch={cfg.model.architecture} | "
         f"clients={cfg.data.num_clients} | non_iid={cfg.data.non_iid} | "
-        f"dp={cfg.privacy.enable_dp} | device={cfg.train.device}"
+        f"aggregator={cfg.federation.aggregator} | fedprox_mu={cfg.federation.fedprox_mu} | "
+        f"malicious={cfg.attack.num_malicious} | dp={cfg.privacy.enable_dp} | "
+        f"device={cfg.train.device}"
     )
 
     logger.info("Loading graph...")
