@@ -11,7 +11,7 @@ already-trained model *weights* from each client and averages them.
 """
 
 import copy
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -24,6 +24,8 @@ from src.privacy import privatize_aggregated_update, privatize_client_updates
 from src.utils import get_logger
 
 logger = get_logger(__name__)
+
+ProgressCallback = Optional[Callable[[str, int, int, Dict[str, float]], None]]
 
 
 class FederatedClient:
@@ -46,6 +48,10 @@ class FederatedClient:
         Load the current global weights, train locally for a few epochs on
         ONLY this client's masked nodes, and return the updated state_dict.
         """
+        if self.num_local_train_nodes == 0:
+            # No training data this round (can happen with skewed non-IID splits)
+            return copy.deepcopy(global_state)
+
         device = torch.device(self.cfg.train.device)
         model = build_model(self.cfg.model).to(device)
         model.load_state_dict(global_state)
@@ -59,16 +65,10 @@ class FederatedClient:
         pos_weight = torch.tensor([self.cfg.train.pos_class_weight], device=device)
         criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-        if self.num_local_train_nodes == 0:
-            # No training data this round (can happen with skewed non-IID splits)
-            return copy.deepcopy(global_state)
-
         for _ in range(self.cfg.train.local_epochs_per_round):
             optimizer.zero_grad()
             logits = model(self.data.x, self.data.edge_index)
-            loss = criterion(
-                logits[self.local_mask], self.data.y[self.local_mask].float()
-            )
+            loss = criterion(logits[self.local_mask], self.data.y[self.local_mask].float())
             loss.backward()
             optimizer.step()
 
@@ -127,11 +127,15 @@ class FederatedServer:
 
 
 def train_federated(
-    data: Data, client_masks: List[torch.Tensor], cfg: Config
+    data: Data,
+    client_masks: List[torch.Tensor],
+    cfg: Config,
+    progress_callback: ProgressCallback = None,
 ) -> Tuple[nn.Module, List[Dict[str, float]]]:
     """
-    Runs the full FedAvg loop for cfg.train.federated_rounds rounds and
-    returns the final global model plus a per-round validation history.
+    Runs the full federated loop for cfg.train.federated_rounds rounds and
+    returns the best global model (by validation PR-AUC, the same selection
+    rule as the centralized baseline) plus a per-round validation history.
     """
     device = torch.device(cfg.train.device)
     data = data.to(device)
@@ -143,7 +147,10 @@ def train_federated(
     ]
 
     history = []
-    for round_idx in range(1, cfg.train.federated_rounds + 1):
+    best_score, best_state = -1.0, None
+    total = cfg.train.federated_rounds
+
+    for round_idx in range(1, total + 1):
         global_state = server.get_global_state()
 
         client_states = [c.local_train(global_state) for c in clients]
@@ -158,19 +165,20 @@ def train_federated(
         val_metrics["round"] = round_idx
         history.append(val_metrics)
 
+        if val_metrics["pr_auc"] > best_score:
+            best_score = val_metrics["pr_auc"]
+            best_state = server.get_global_state()
+
+        if progress_callback is not None:
+            progress_callback("federated", round_idx, total, val_metrics)
+
         logger.info(
-            f"[Federated] Round {round_idx:2d}/{cfg.train.federated_rounds} | "
-            f"val_f1={val_metrics['f1']:.3f} | val_recall={val_metrics['recall']:.3f} | "
+            f"[Federated] Round {round_idx:2d}/{total} | "
+            f"val_pr_auc={val_metrics['pr_auc']:.3f} | val_f1={val_metrics['f1']:.3f} | "
             f"clients_n={[c.num_local_train_nodes for c in clients]}"
         )
 
+    if best_state is not None:
+        server.global_model.load_state_dict(best_state)
+
     return server.global_model, history
-
-
-def evaluate_on_test(model: nn.Module, data: Data, cfg: Config) -> Dict[str, float]:
-    device = torch.device(cfg.train.device)
-    model.eval()
-    data = data.to(device)
-    with torch.no_grad():
-        logits = model(data.x, data.edge_index)
-    return evaluate(logits, data.y, data.test_mask)
