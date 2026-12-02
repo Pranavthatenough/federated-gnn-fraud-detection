@@ -66,7 +66,7 @@ Fraud rings rarely stay inside one bank. Money moves through accounts at many in
 **Engineering**
 - One shared experiment pipeline ([`src/pipeline.py`](src/pipeline.py)) behind the CLI, the sweep and the dashboard.
 - **Reproducible experiment sweep** with committed results and charts.
-- **Streamlit dashboard** for running experiments and inspecting predictions.
+- **Five-page interactive dashboard** (Streamlit + Plotly) for exploring fraud rings, training models, browsing benchmarks, investigating flags and sizing privacy.
 - **50+ tests** and **GitHub Actions CI** on Python 3.10 and 3.12.
 
 ---
@@ -279,14 +279,25 @@ Each `main.py` run writes to `outputs/`: `results_table.md`, `metrics_comparison
 streamlit run app/dashboard.py
 ```
 
-| Tab | What you can do |
-|---|---|
-| **Benchmark results** | Browse the committed sweep results and charts |
-| **Run an experiment** | Pick a model, number of banks, aggregator, attack and DP level, then train with a live validation curve |
-| **Explain a flag** | Choose one of the most suspicious test transactions and see its GNNExplainer subgraph and top features |
-| **Privacy calculator** | See how noise, rounds and number of banks translate into ε, and how much noise each bank count needs |
+<p align="center">
+  <img src="docs/images/dashboard-overview.png" width="820" alt="Dashboard overview: a real fraud ring laid out on a timeline, with shaded bands showing which bank recorded each time step">
+</p>
 
----
+The dashboard opens on a real fraud ring from the data, laid out on a timeline with each bank's records shaded. Heavy lines are payments that cross from one bank's records into another's, which is why the banks need to learn together.
+
+| Page | What you can do |
+|---|---|
+| **Overview** | See a cross-bank fraud ring, the headline benchmark findings and how the data splits over time |
+| **Train a model** | Pick a model, number of banks, malicious banks, aggregation rule and privacy noise. A roster shows who holds which labels before you train, then live curves, a precision-recall chart and a plain-language summary of catches and false alarms |
+| **Benchmarks** | Explore all 81 sweep runs by study and score, with a written reading of each chart and a table view |
+| **Investigate** | Click any future transaction on a risk map, or pick from the highest-risk queue, to see whether the flag was right and which payments GNNExplainer says drove it |
+| **Privacy** | Turn noise, rounds and number of banks into a bank-level ε, and see how much noise each consortium size needs |
+
+<p align="center">
+  <img src="docs/images/dashboard-investigate.png" width="820" alt="Investigate page: highest-risk queue and the GNNExplainer subgraph for a flagged transaction">
+</p>
+
+Charts are interactive (hover for details), the theme follows your system's light or dark setting, and the colours were checked for colour-blind readers. Fraud is always crimson.
 
 ## Synthetic data
 
@@ -324,7 +335,11 @@ federated-gnn-fraud-detection/
 │   └── utils.py                  # Seeding, logging, devices
 ├── experiments/run_sweep.py      # Full comparison grid over seeds
 ├── results/                      # Committed results, tables and charts
-├── app/dashboard.py              # Streamlit dashboard
+├── app/
+│   ├── dashboard.py              # Dashboard entry point and navigation
+│   ├── ui.py                     # Theme, colours, chart helpers, shared data
+│   └── views/                    # One file per page
+├── .streamlit/config.toml        # Light and dark themes
 ├── tests/                        # Unit, integration and dashboard tests
 └── .github/workflows/ci.yml      # CI on Python 3.10 and 3.12
 ```
