@@ -1,0 +1,39 @@
+# Theme for the dashboard (streamlit run app/dashboard.py).
+# Security-print palette: cool banknote paper, intaglio-green ink,
+# and crimson reserved for fraud.
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+font = "Archivo:https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap"
+headingFont = "Archivo"
+headingFontWeights = [750, 700, 650, 600, 600, 600]
+baseFontSize = 15
+baseRadius = "0.3rem"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#0B7F62"
+backgroundColor = "#F2F5F1"
+secondaryBackgroundColor = "#E3EAE4"
+textColor = "#16302A"
+borderColor = "#C5D2CA"
+linkColor = "#0B7F62"
+
+[theme.light.sidebar]
+backgroundColor = "#E3EAE4"
+
+[theme.dark]
+primaryColor = "#22A57A"
+backgroundColor = "#101A17"
+secondaryBackgroundColor = "#18251F"
+textColor = "#E3ECE6"
+borderColor = "#2B3B34"
+linkColor = "#5CC49D"
+
+[theme.dark.sidebar]
+backgroundColor = "#18251F"
